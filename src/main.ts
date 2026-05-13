@@ -3,7 +3,10 @@ import * as THREE from "three";
 import { TUNING } from "./config.js";
 import { EnvironmentController } from "./game/EnvironmentController.js";
 import {
+  shootBossKnife,
   shootProjectile,
+  spawnBoss,
+  spawnCoinPopup,
   spawnDoor,
   spawnPickup,
   spawnPit,
@@ -29,11 +32,25 @@ import {
 } from "./game/playerHelpers.js";
 import { createRenderAssets } from "./game/renderAssets.js";
 import { SceneEntityCollection } from "./game/SceneEntityCollection.js";
-import type { AmmoOrb, Door, MaterialShader, Pickup, Pit, Platform, Projectile, Target, PlayerState } from "./types.js";
+import type {
+  AmmoOrb,
+  Boss,
+  BossKnifeProjectile,
+  CoinPopup,
+  Door,
+  MaterialShader,
+  Pickup,
+  Pit,
+  Platform,
+  Projectile,
+  Target,
+  PlayerState,
+} from "./types.js";
 
 const viewport = document.getElementById("viewport") as HTMLDivElement;
 const scoreEl = document.getElementById("score") as HTMLDivElement;
 const ammoEl = document.getElementById("ammo") as HTMLDivElement;
+const coinsEl = document.getElementById("coins") as HTMLDivElement;
 const statusEl = document.getElementById("status") as HTMLDivElement;
 const gameOverEl = document.getElementById("game-over") as HTMLDivElement;
 const gameOverTextEl = document.getElementById("game-over-text") as HTMLDivElement;
@@ -188,14 +205,21 @@ let pitTimer = 0;
 let elapsed = 0;
 let hitsTaken = 0;
 let gameOver = false;
+let enemiesDefeated = 0;
+let coins = 0;
+let nextCoinAtDefeatCount = TUNING.coins.awardEveryDefeats;
+let nextBossSpawnDistance = TUNING.boss.spawnEveryDistance;
 
 const pickups = new SceneEntityCollection<Pickup>();
 const targets = new SceneEntityCollection<Target>();
 const projectiles = new SceneEntityCollection<Projectile>();
+const bosses = new SceneEntityCollection<Boss>();
+const bossKnives = new SceneEntityCollection<BossKnifeProjectile>();
+const coinPopups = new SceneEntityCollection<CoinPopup>();
 const doors = new SceneEntityCollection<Door>();
 const platforms = new SceneEntityCollection<Platform>();
 const pits = new SceneEntityCollection<Pit>();
-const cleanupCollections = [pickups, targets, projectiles, doors, platforms, pits] as const;
+const cleanupCollections = [pickups, targets, projectiles, bosses, bossKnives, coinPopups, doors, platforms, pits] as const;
 
 const ammoSwarm: AmmoOrb[] = [];
 
@@ -208,6 +232,44 @@ const applyAmmoCount = (nextAmmo: number): void => {
     scene,
     createSurfaceMaterial,
   }, nextAmmo);
+};
+
+const loadStoredCoins = (): number => {
+  if (typeof window === "undefined") {
+    return 0;
+  }
+
+  const raw = window.localStorage.getItem(TUNING.coins.storageKey);
+  const parsed = raw ? Number.parseInt(raw, 10) : 0;
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+};
+
+const persistCoins = (): void => {
+  if (typeof window === "undefined") {
+    return;
+  }
+
+  window.localStorage.setItem(TUNING.coins.storageKey, `${coins}`);
+};
+
+const awardCoin = (): void => {
+  coins += 1;
+  persistCoins();
+  spawnCoinPopup({
+    scene,
+    attachOutline,
+    coinPopups,
+    createSurfaceMaterial,
+    player,
+  });
+};
+
+const registerEnemyDefeat = (): void => {
+  enemiesDefeated += 1;
+  if (enemiesDefeated >= nextCoinAtDefeatCount) {
+    awardCoin();
+    nextCoinAtDefeatCount += TUNING.coins.awardEveryDefeats;
+  }
 };
 
 const cleanupInactive = (): void => {
@@ -242,6 +304,8 @@ const input = new InputController(renderer.domElement, {
   },
 });
 
+coins = loadStoredCoins();
+
 window.addEventListener("resize", () => {
   camera.aspect = window.innerWidth / window.innerHeight;
   camera.updateProjectionMatrix();
@@ -259,10 +323,16 @@ const resetRun = (): void => {
   elapsed = 0;
   hitsTaken = 0;
   gameOver = false;
+  enemiesDefeated = 0;
+  nextCoinAtDefeatCount = TUNING.coins.awardEveryDefeats;
+  nextBossSpawnDistance = TUNING.boss.spawnEveryDistance;
 
   deactivateCollection(pickups);
   deactivateCollection(targets);
   deactivateCollection(projectiles);
+  deactivateCollection(bosses);
+  deactivateCollection(bossKnives);
+  deactivateCollection(coinPopups);
   deactivateCollection(doors);
   deactivateCollection(platforms);
   deactivateCollection(pits);
@@ -285,7 +355,7 @@ const resetRun = (): void => {
   resetPlayerLandingState(player, floorHeight);
   applyAmmoCount(TUNING.player.initialAmmo);
 
-  gameOverTextEl.textContent = "The chicken is out of hits.";
+  gameOverTextEl.textContent = `The chicken is out of hits. Coins banked: ${coins}.`;
   gameOverEl.classList.remove("visible");
   playerRig.updatePosition(player.pos, player.height);
   updateHud();
@@ -301,7 +371,7 @@ const updateSpawnTimers = (): void => {
   }
 
   if (targetTimer >= TUNING.spawn.targetEvery) {
-    spawnTarget({ scene, targets, createSurfaceMaterial, attachOutline });
+    spawnTarget({ scene, targets, createSurfaceMaterial, attachOutline, floorHeight });
     targetTimer = 0;
   }
 
@@ -318,6 +388,20 @@ const updateSpawnTimers = (): void => {
   if (pitTimer >= TUNING.spawn.pitEvery) {
     spawnPit({ scene, pits, floorMat, pitWallMat, pitEdgeMat, corridorHalfWidth, floorHeight });
     pitTimer = 0;
+  }
+};
+
+const spawnBossesForDistance = (): void => {
+  while (distance >= nextBossSpawnDistance) {
+    spawnBoss({
+      scene,
+      attachOutline,
+      bosses,
+      createSurfaceMaterial,
+      corridorHalfWidth,
+      floorHeight,
+    });
+    nextBossSpawnDistance += TUNING.boss.spawnEveryDistance;
   }
 };
 
@@ -555,7 +639,7 @@ const updateDoors = (dt: number, worldSpeed: number): void => {
           attachOutline,
           position: new THREE.Vector3(
             door.targetClosedX,
-            TUNING.doors.targetRiseY,
+            floorHeight + TUNING.targets.height * 0.5,
             door.root.position.z,
           ),
           fromDoor: true,
@@ -616,8 +700,240 @@ const updateProjectiles = (dt: number): void => {
         projectile.active = false;
         applyAmmoCount(player.ammo + target.reward);
         score += TUNING.scoring.targetBonus;
+        registerEnemyDefeat();
         break;
       }
+    }
+
+    if (!projectile.active) {
+      continue;
+    }
+
+    for (const boss of bosses.activeItems()) {
+      const dx = Math.abs(boss.root.position.x - projectile.mesh.position.x);
+      const dy = Math.abs(boss.root.position.y - projectile.mesh.position.y);
+      const dz = Math.abs(boss.root.position.z - projectile.mesh.position.z);
+
+      if (dx < boss.width * 0.5 && dy < boss.height * 0.5 && dz < boss.depth * 0.5) {
+        projectile.active = false;
+        boss.health -= 1;
+        const healthRatio = Math.max(0, boss.health / boss.maxHealth);
+        const bossMaterial = boss.body.material as THREE.MeshStandardMaterial;
+        bossMaterial.emissiveIntensity = 0.35 + healthRatio * 0.5;
+        bossMaterial.color.setHSL(0.57, 0.86, 0.48 + (1 - healthRatio) * 0.12);
+        if (boss.health <= 0) {
+          boss.active = false;
+          applyAmmoCount(player.ammo + boss.reward);
+          score += TUNING.boss.scoreBonus;
+          registerEnemyDefeat();
+        }
+        break;
+      }
+    }
+  }
+};
+
+const getBossSafeTargetX = (boss: Boss): number | null => {
+  const minX = -corridorHalfWidth + boss.width * 0.5;
+  const maxX = corridorHalfWidth - boss.width * 0.5;
+  const candidateXs = [minX, 0, maxX];
+  let bestX: number | null = null;
+  let bestDistance = Number.POSITIVE_INFINITY;
+
+  for (const candidateX of candidateXs) {
+    let blocked = false;
+    for (const platform of platforms.activeItems()) {
+      const closeInZ =
+        platform.mesh.position.z > boss.root.position.z - TUNING.boss.navigationLookBehind &&
+        platform.mesh.position.z < boss.root.position.z + TUNING.boss.navigationLookAhead;
+      if (!closeInZ) {
+        continue;
+      }
+
+      const overlapsX =
+        Math.abs(platform.mesh.position.x - candidateX) < (platform.width + boss.width) * 0.5;
+      if (overlapsX) {
+        blocked = true;
+        break;
+      }
+    }
+
+    if (blocked) {
+      continue;
+    }
+
+    const distanceToCandidate = Math.abs(candidateX - boss.root.position.x);
+    if (distanceToCandidate < bestDistance) {
+      bestDistance = distanceToCandidate;
+      bestX = candidateX;
+    }
+  }
+
+  return bestX;
+};
+
+const updateBosses = (dt: number, worldSpeed: number): void => {
+  for (const boss of bosses.activeItems()) {
+    boss.fireCooldown -= dt;
+    boss.chargeCooldown -= dt;
+    boss.body.rotation.y += dt * 0.9;
+    boss.body.rotation.x = Math.sin(elapsed * 2.6 + boss.root.position.z * 0.05) * 0.1;
+
+    if (!boss.charging && !boss.retreating && boss.chargeCooldown <= 0 && Math.random() < TUNING.boss.chargeChancePerSecond * dt) {
+      boss.charging = true;
+      boss.retreating = false;
+      boss.chargeTimer = TUNING.boss.chargeDuration;
+      boss.chargeCooldown = THREE.MathUtils.randFloat(TUNING.boss.chargeCooldownMin, TUNING.boss.chargeCooldownMax);
+    }
+
+    let shouldJump = false;
+
+    for (const pit of pits.activeItems()) {
+      const closeInZ =
+        pit.root.position.z > boss.root.position.z - TUNING.boss.navigationLookBehind &&
+        pit.root.position.z < boss.root.position.z + TUNING.boss.navigationLookAhead;
+      const overlapsX = Math.abs(pit.root.position.x - boss.root.position.x) < (pit.width + boss.width) * 0.5;
+      if (closeInZ && overlapsX) {
+        shouldJump = true;
+        break;
+      }
+    }
+
+    if (!shouldJump) {
+      const safeX = getBossSafeTargetX(boss);
+      if (safeX !== null) {
+        boss.moveTargetX = safeX;
+      } else {
+        for (const platform of platforms.activeItems()) {
+          const closeInZ =
+            platform.mesh.position.z > boss.root.position.z - TUNING.boss.navigationLookBehind &&
+            platform.mesh.position.z < boss.root.position.z + TUNING.boss.navigationLookAhead;
+          const overlapsX =
+            Math.abs(platform.mesh.position.x - boss.root.position.x) < (platform.width + boss.width) * 0.5;
+          if (closeInZ && overlapsX) {
+            shouldJump = true;
+            break;
+          }
+        }
+      }
+    }
+
+    if (shouldJump && boss.grounded) {
+      boss.verticalVelocity = boss.jumpVelocity;
+      boss.grounded = false;
+    }
+
+    boss.root.position.x = THREE.MathUtils.damp(boss.root.position.x, boss.moveTargetX, boss.moveSpeed, dt);
+    boss.root.position.x = THREE.MathUtils.clamp(
+      boss.root.position.x,
+      -corridorHalfWidth + boss.width * 0.5,
+      corridorHalfWidth - boss.width * 0.5,
+    );
+
+    let targetZ = boss.standoffZ;
+    if (boss.charging) {
+      targetZ = boss.chargeCloseZ;
+      boss.chargeTimer -= dt;
+      if (boss.root.position.z >= boss.chargeCloseZ - 0.9 || boss.chargeTimer <= 0) {
+        boss.charging = false;
+        boss.retreating = true;
+      }
+    } else if (boss.retreating) {
+      targetZ = boss.standoffZ;
+      if (boss.root.position.z <= boss.standoffZ + 0.75) {
+        boss.retreating = false;
+      }
+    }
+
+    boss.root.position.z = THREE.MathUtils.damp(
+      boss.root.position.z,
+      targetZ,
+      boss.charging ? boss.approachSpeed * 2.9 : boss.approachSpeed,
+      dt,
+    );
+
+    if (!boss.grounded) {
+      boss.verticalVelocity -= TUNING.boss.gravity * dt;
+      boss.root.position.y += boss.verticalVelocity * dt;
+      if (boss.root.position.y <= floorHeight + TUNING.boss.y) {
+        boss.root.position.y = floorHeight + TUNING.boss.y;
+        boss.verticalVelocity = 0;
+        boss.grounded = true;
+      }
+    }
+
+    if (boss.fireCooldown <= 0) {
+      shootBossKnife({
+        scene,
+        attachOutline,
+        bossKnives,
+        boss,
+        player,
+        createSurfaceMaterial,
+        floorHeight,
+      });
+      boss.fireCooldown = THREE.MathUtils.randFloat(
+        TUNING.boss.fireEveryMin,
+        boss.charging ? TUNING.boss.fireEveryMin + 0.2 : TUNING.boss.fireEveryMax,
+      );
+    }
+
+    if (boss.root.position.z - boss.depth * 0.5 > TUNING.boss.frontCullZ) {
+      boss.active = false;
+    }
+  }
+};
+
+const updateBossKnives = (dt: number): void => {
+  for (const knife of bossKnives.activeItems()) {
+    knife.velocity.y -= knife.gravity * dt;
+    knife.root.position.addScaledVector(knife.velocity, dt);
+    knife.root.rotation.x += knife.spin.x * dt;
+    knife.root.rotation.y += knife.spin.y * dt;
+    knife.root.rotation.z += knife.spin.z * dt;
+    knife.shadow.position.set(knife.root.position.x, floorHeight + 0.01, knife.root.position.z);
+    const knifeHeight = Math.max(0, knife.root.position.y - floorHeight);
+    (knife.shadow.material as THREE.MeshBasicMaterial).opacity =
+      TUNING.bossKnife.shadowOpacity / (1 + knifeHeight * 0.65);
+
+    if (
+      knife.root.position.z < TUNING.bossKnife.minZ ||
+      knife.root.position.z > TUNING.bossKnife.maxZ ||
+      knife.root.position.y < floorHeight - 2
+    ) {
+      knife.active = false;
+      continue;
+    }
+
+    const dx = Math.abs(knife.root.position.x - player.pos.x);
+    const dy = Math.abs(knife.root.position.y - (player.pos.y + player.height * 0.5));
+    const dz = Math.abs(knife.root.position.z - player.pos.z);
+    const collidesWithPlayer =
+      dx < player.width * 0.5 + knife.width * 0.5 + TUNING.bossKnife.collisionPaddingX &&
+      dy < player.height * 0.5 + knife.height * 0.5 + TUNING.bossKnife.collisionPaddingY &&
+      dz < player.depth * 0.5 + knife.depth * 0.2 + TUNING.bossKnife.collisionPaddingZ;
+
+    if (collidesWithPlayer) {
+      knife.active = false;
+      applyHit();
+      return;
+    }
+  }
+};
+
+const updateCoinPopups = (dt: number): void => {
+  for (const popup of coinPopups.activeItems()) {
+    popup.life += dt;
+    popup.root.position.y += popup.riseSpeed * dt;
+    popup.coin.rotation.y += dt * 8;
+    popup.coin.rotation.x += dt * 1.5;
+    const fade = Math.max(0, 1 - popup.life / popup.duration);
+    (popup.coin.material as THREE.MeshStandardMaterial).opacity = fade;
+    (popup.label.material as THREE.SpriteMaterial).opacity = fade;
+    popup.label.position.y = 0.9 + popup.life * 0.65;
+
+    if (popup.life >= popup.duration) {
+      popup.active = false;
     }
   }
 };
@@ -664,10 +980,15 @@ const applyHit = (): void => {
   for (const projectile of projectiles.activeItems()) {
     projectile.active = false;
   }
+  for (const knife of bossKnives.activeItems()) {
+    knife.active = false;
+  }
 
   if (gameOver) {
     player.vel.set(0, 0, 0);
-    gameOverTextEl.textContent = `The chicken took ${hitsTaken} hits. Distance ${Math.floor(distance)} m.`;
+    gameOverTextEl.textContent =
+      `The chicken took ${hitsTaken} hits. Distance ${Math.floor(distance)} m. ` +
+      `Coins banked: ${coins}. Enemies defeated: ${enemiesDefeated}.`;
     gameOverEl.classList.add("visible");
     return;
   }
@@ -713,12 +1034,15 @@ const updatePlayerHazards = (): void => {
 const updateHud = (): void => {
   scoreEl.textContent = `Score: ${score}`;
   ammoEl.textContent = `Ammo: ${player.ammo}/${player.maxAmmo}`;
+  coinsEl.textContent = `Coins: ${coins}`;
   if (gameOver) {
-    statusEl.textContent = `Status: Game Over - Distance ${Math.floor(distance)} m`;
+    statusEl.textContent = `Status: Game Over - Distance ${Math.floor(distance)} m - Bosses ${bosses.length}`;
     return;
   }
 
-  statusEl.textContent = `Status: Hits ${hitsTaken}/${player.maxHits} - Distance ${Math.floor(distance)} m`;
+  statusEl.textContent =
+    `Status: Hits ${hitsTaken}/${player.maxHits} - Distance ${Math.floor(distance)} m - ` +
+    `Bosses ${bosses.length}`;
   gameOverEl.classList.remove("visible");
 };
 
@@ -734,6 +1058,7 @@ const update = (dt: number): void => {
 
   score += Math.floor(TUNING.scoring.passivePerSecond * dt);
   distance += worldSpeed * dt;
+  spawnBossesForDistance();
 
   const { previousX, previousY, floatInput } = updatePlayerMovement(dt);
 
@@ -765,7 +1090,10 @@ const update = (dt: number): void => {
 
   updatePickups(dt, worldSpeed);
   updateTargets(dt, worldSpeed);
+  updateBosses(dt, worldSpeed);
   updateProjectiles(dt);
+  updateBossKnives(dt);
+  updateCoinPopups(dt);
   updatePlayerHazards();
 
   cleanupInactive();

@@ -41,6 +41,30 @@ export type Target = SceneEntity & {
   fromDoor: boolean;
 };
 
+export type Boss = SceneEntity & {
+  root: THREE.Group;
+  body: THREE.Mesh;
+  width: number;
+  height: number;
+  depth: number;
+  maxHealth: number;
+  health: number;
+  reward: number;
+  fireCooldown: number;
+  moveTargetX: number;
+  moveSpeed: number;
+  approachSpeed: number;
+  jumpVelocity: number;
+  verticalVelocity: number;
+  grounded: boolean;
+  standoffZ: number;
+  chargeCloseZ: number;
+  chargeCooldown: number;
+  chargeTimer: number;
+  charging: boolean;
+  retreating: boolean;
+};
+
 export type Door = SceneEntity & {
   root: THREE.Group;
   panelPivot: THREE.Group;
@@ -74,11 +98,33 @@ export type Projectile = SceneEntity & {
   head: THREE.Group;
 };
 
+export type BossKnifeProjectile = SceneEntity & {
+  root: THREE.Group;
+  blade: THREE.Mesh;
+  handle: THREE.Mesh;
+  shadow: THREE.Mesh;
+  velocity: THREE.Vector3;
+  gravity: number;
+  spin: THREE.Vector3;
+  width: number;
+  height: number;
+  depth: number;
+};
+
 export type Platform = SceneEntity & {
   mesh: THREE.Mesh;
   width: number;
   height: number;
   depth: number;
+};
+
+export type CoinPopup = SceneEntity & {
+  root: THREE.Group;
+  coin: THREE.Mesh;
+  label: THREE.Sprite;
+  life: number;
+  duration: number;
+  riseSpeed: number;
 };
 
 export type Aabb = {

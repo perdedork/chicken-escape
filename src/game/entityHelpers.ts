@@ -2,7 +2,21 @@ import * as THREE from "three";
 
 import { TUNING } from "../config.js";
 import { SceneEntityCollection, createSceneEntity } from "./SceneEntityCollection.js";
-import type { AmmoOrb, Door, Pickup, Pit, Platform, Projectile, Target, PlayerState, OutlineAttacher, MaterialFactory } from "../types.js";
+import type {
+  AmmoOrb,
+  Boss,
+  BossKnifeProjectile,
+  CoinPopup,
+  Door,
+  Pickup,
+  Pit,
+  Platform,
+  Projectile,
+  Target,
+  PlayerState,
+  OutlineAttacher,
+  MaterialFactory,
+} from "../types.js";
 import { createTinyChick } from "./chickHelpers.js";
 
 type RewardMeshEntity = {
@@ -32,11 +46,19 @@ type SpawnPickupOptions = SpawnContext & {
 type SpawnTargetOptions = SpawnContext & {
   targets: SceneEntityCollection<Target>;
   createSurfaceMaterial: MaterialFactory;
+  floorHeight?: number;
 };
 
 type SpawnPlatformOptions = SpawnContext & {
   platforms: SceneEntityCollection<Platform>;
   platformMat: THREE.Material;
+  corridorHalfWidth: number;
+  floorHeight: number;
+};
+
+type SpawnBossOptions = SpawnContext & {
+  bosses: SceneEntityCollection<Boss>;
+  createSurfaceMaterial: MaterialFactory;
   corridorHalfWidth: number;
   floorHeight: number;
 };
@@ -63,6 +85,20 @@ type ShootProjectileOptions = SpawnContext & {
   player: PlayerState;
   createSurfaceMaterial: MaterialFactory;
   floorHeight: number;
+};
+
+type ShootBossKnifeOptions = SpawnContext & {
+  bossKnives: SceneEntityCollection<BossKnifeProjectile>;
+  boss: Boss;
+  player: PlayerState;
+  createSurfaceMaterial: MaterialFactory;
+  floorHeight: number;
+};
+
+type SpawnCoinPopupOptions = SpawnContext & {
+  coinPopups: SceneEntityCollection<CoinPopup>;
+  createSurfaceMaterial: MaterialFactory;
+  player: PlayerState;
 };
 
 export const createOutlinedMesh = (
@@ -126,51 +162,60 @@ export const createTargetEntity = (
   }, mesh));
 };
 
+const createPopupLabel = (
+  text: string,
+  {
+    width = 384,
+    height = 192,
+    fillStyle = "#fff7cc",
+    strokeStyle = "#2a1d00",
+    font = "bold 132px Impact, Haettenschweiler, 'Arial Black', sans-serif",
+  }: {
+    width?: number;
+    height?: number;
+    fillStyle?: string;
+    strokeStyle?: string;
+    font?: string;
+  } = {},
+): THREE.Sprite => {
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const context = canvas.getContext("2d");
+  if (!context) {
+    throw new Error("Unable to create popup label");
+  }
+
+  context.clearRect(0, 0, canvas.width, canvas.height);
+  context.translate(canvas.width * 0.5, canvas.height * 0.56);
+  context.rotate(-0.08);
+  context.font = font;
+  context.textAlign = "center";
+  context.textBaseline = "middle";
+  context.lineJoin = "round";
+  context.strokeStyle = strokeStyle;
+  context.lineWidth = 20;
+  context.strokeText(text, 0, 0);
+  context.fillStyle = fillStyle;
+  context.fillText(text, 0, 0);
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return new THREE.Sprite(
+    new THREE.SpriteMaterial({
+      map: texture,
+      transparent: true,
+      depthWrite: false,
+    }),
+  );
+};
+
 export const spawnPickup = ({
   scene,
   pickups,
   createSurfaceMaterial,
   attachOutline,
 }: SpawnPickupOptions): void => {
-  const createRewardLabel = (reward: number): THREE.Sprite => {
-    const canvas = document.createElement("canvas");
-    canvas.width = 512;
-    canvas.height = 256;
-    const context = canvas.getContext("2d");
-    if (!context) {
-      throw new Error("Unable to create pickup reward label");
-    }
-
-    context.clearRect(0, 0, canvas.width, canvas.height);
-    context.translate(canvas.width * 0.52, canvas.height * 0.58);
-    context.rotate(-0.12);
-    context.scale(1.04, 0.92);
-    context.font = "bold 148px Impact, Haettenschweiler, 'Arial Black', sans-serif";
-    context.textAlign = "center";
-    context.textBaseline = "middle";
-    context.lineJoin = "round";
-    context.lineCap = "round";
-    context.strokeStyle = "#000000";
-    context.lineWidth = 26;
-    context.strokeText(`+${reward}`, 0, 0);
-    context.fillStyle = "#ffffff";
-    context.fillText(`+${reward}`, 0, 0);
-    context.setTransform(1, 0, 0, 1, 0, 0);
-
-    const texture = new THREE.CanvasTexture(canvas);
-    texture.colorSpace = THREE.SRGBColorSpace;
-    const sprite = new THREE.Sprite(
-      new THREE.SpriteMaterial({
-        map: texture,
-        transparent: true,
-        depthWrite: false,
-      }),
-    );
-    sprite.visible = false;
-    sprite.scale.set(2.4, 1.2, 1);
-    return sprite;
-  };
-
   const suspended = Math.random() < 0.5;
   const root = new THREE.Group();
   const followerRoot = new THREE.Group();
@@ -242,7 +287,15 @@ export const spawnPickup = ({
     position: new THREE.Vector3(0, -TUNING.pickups.cageHeight * 0.16, 0),
     scale: TUNING.pickups.chickScale,
   });
-  const rewardLabel = createRewardLabel(TUNING.pickups.reward);
+  const rewardLabel = createPopupLabel(`+${TUNING.pickups.reward}`, {
+    width: 512,
+    height: 256,
+    fillStyle: "#ffffff",
+    strokeStyle: "#000000",
+    font: "bold 148px Impact, Haettenschweiler, 'Arial Black', sans-serif",
+  });
+  rewardLabel.visible = false;
+  rewardLabel.scale.set(2.4, 1.2, 1);
   rewardLabel.position.set(0.12, 1.2, 0.1);
   followerRoot.add(rewardLabel);
 
@@ -299,10 +352,11 @@ export const spawnTarget = ({
   targets,
   createSurfaceMaterial,
   attachOutline,
+  floorHeight = TUNING.world.floorHeight,
 }: SpawnTargetOptions): void => {
   const position = new THREE.Vector3(
     (Math.random() * 2 - 1) * TUNING.spawn.targetXRange,
-    TUNING.spawn.targetYBase + Math.random() * TUNING.spawn.targetYRange,
+    floorHeight + TUNING.targets.height * 0.5,
     TUNING.spawn.targetSpawnZ,
   );
   const targetGeometry = new THREE.BoxGeometry(TUNING.targets.width, TUNING.targets.height, TUNING.targets.depth);
@@ -406,6 +460,73 @@ export const spawnPlatform = ({
     height,
     depth,
   }, mesh));
+};
+
+export const spawnBoss = ({
+  scene,
+  attachOutline,
+  bosses,
+  createSurfaceMaterial,
+  corridorHalfWidth,
+  floorHeight,
+}: SpawnBossOptions): Boss => {
+  const root = new THREE.Group();
+  const bodyGeometry = new THREE.SphereGeometry(TUNING.boss.radius, 22, 18);
+  const bodyMaterial = createSurfaceMaterial({
+    color: 0x52b4ff,
+    emissive: 0x0f3f7f,
+    emissiveIntensity: 0.85,
+    roughness: 0.38,
+    metalness: 0.08,
+  });
+  const body = new THREE.Mesh(bodyGeometry, bodyMaterial);
+  body.castShadow = true;
+  body.receiveShadow = true;
+  attachOutline(body, bodyGeometry, 1.04);
+  root.add(body);
+
+  const glow = new THREE.Mesh(
+    new THREE.RingGeometry(TUNING.boss.radius * 0.95, TUNING.boss.radius * 1.3, 32),
+    new THREE.MeshBasicMaterial({
+      color: 0xa8ebff,
+      transparent: true,
+      opacity: 0.45,
+      side: THREE.DoubleSide,
+    }),
+  );
+  glow.rotation.x = -Math.PI / 2;
+  glow.position.y = -TUNING.boss.radius * 0.9;
+  root.add(glow);
+
+  const minX = -corridorHalfWidth + TUNING.boss.radius + TUNING.boss.lanePadding;
+  const maxX = corridorHalfWidth - TUNING.boss.radius - TUNING.boss.lanePadding;
+  const spawnX = THREE.MathUtils.randFloat(minX, maxX);
+  root.position.set(spawnX, floorHeight + TUNING.boss.y, TUNING.boss.spawnZ);
+  scene.add(root);
+
+  return bosses.add(createSceneEntity({
+    root,
+    body,
+    width: TUNING.boss.width,
+    height: TUNING.boss.height,
+    depth: TUNING.boss.depth,
+    maxHealth: TUNING.boss.health,
+    health: TUNING.boss.health,
+    reward: TUNING.boss.reward,
+    fireCooldown: THREE.MathUtils.randFloat(TUNING.boss.fireEveryMin * 0.6, TUNING.boss.fireEveryMax),
+    moveTargetX: spawnX,
+    moveSpeed: TUNING.boss.moveSpeed,
+    approachSpeed: TUNING.boss.approachSpeed,
+    jumpVelocity: TUNING.boss.jumpSpeed,
+    verticalVelocity: 0,
+    grounded: true,
+    standoffZ: TUNING.boss.standoffZ,
+    chargeCloseZ: TUNING.boss.chargeCloseZ,
+    chargeCooldown: THREE.MathUtils.randFloat(TUNING.boss.chargeCooldownMin, TUNING.boss.chargeCooldownMax),
+    chargeTimer: 0,
+    charging: false,
+    retreating: false,
+  }, root));
 };
 
 export const spawnDoor = ({
@@ -642,4 +763,142 @@ export const shootProjectile = ({
     rightWing: rig.rightWing,
     head: rig.head,
   }, rig.root, shadow));
+};
+
+export const shootBossKnife = ({
+  scene,
+  attachOutline,
+  bossKnives,
+  boss,
+  player,
+  createSurfaceMaterial,
+  floorHeight,
+}: ShootBossKnifeOptions): BossKnifeProjectile => {
+  const root = new THREE.Group();
+  const bladeGeometry = new THREE.BoxGeometry(
+    TUNING.bossKnife.width,
+    TUNING.bossKnife.height,
+    TUNING.bossKnife.depth,
+  );
+  const blade = new THREE.Mesh(
+    bladeGeometry,
+    createSurfaceMaterial({ color: 0xd9e6f2, roughness: 0.22, metalness: 0.88 }),
+  );
+  blade.castShadow = true;
+  blade.receiveShadow = true;
+  attachOutline(blade, bladeGeometry, 1.08);
+  root.add(blade);
+
+  const handleGeometry = new THREE.BoxGeometry(0.28, 0.28, 0.48);
+  const handle = new THREE.Mesh(
+    handleGeometry,
+    createSurfaceMaterial({ color: 0x3c2515, roughness: 0.82, metalness: 0.1 }),
+  );
+  handle.position.z = TUNING.bossKnife.depth * 0.5 - 0.18;
+  handle.castShadow = true;
+  attachOutline(handle, handleGeometry, 1.08);
+  root.add(handle);
+
+  const startPosition = new THREE.Vector3(
+    boss.root.position.x,
+    boss.root.position.y + TUNING.boss.height * 0.08,
+    boss.root.position.z + TUNING.boss.depth * 0.32,
+  );
+  root.position.copy(startPosition);
+  root.rotation.z = Math.PI * 0.18;
+  scene.add(root);
+
+  const shadow = new THREE.Mesh(
+    new THREE.CircleGeometry(TUNING.bossKnife.shadowSize, 18),
+    new THREE.MeshBasicMaterial({
+      color: 0x000000,
+      transparent: true,
+      opacity: TUNING.bossKnife.shadowOpacity,
+    }),
+  );
+  shadow.rotation.x = -Math.PI / 2;
+  shadow.position.set(startPosition.x, floorHeight + 0.01, startPosition.z);
+  scene.add(shadow);
+
+  const playerTarget = new THREE.Vector3(
+    player.pos.x + THREE.MathUtils.randFloatSpread(0.45),
+    player.pos.y + player.height * 0.62,
+    player.pos.z,
+  );
+  const flatOffset = new THREE.Vector3(
+    playerTarget.x - startPosition.x,
+    0,
+    playerTarget.z - startPosition.z,
+  );
+  const flatDistance = Math.max(0.001, flatOffset.length());
+  const flatDirection = flatOffset.clone().normalize();
+  const flightTime = flatDistance / TUNING.bossKnife.speed;
+  const velocity = flatDirection.multiplyScalar(TUNING.bossKnife.speed);
+  velocity.y = (playerTarget.y - startPosition.y + 0.5 * TUNING.bossKnife.gravity * flightTime * flightTime) / flightTime;
+
+  return bossKnives.add(createSceneEntity({
+    root,
+    blade,
+    handle,
+    shadow,
+    velocity,
+    gravity: TUNING.bossKnife.gravity,
+    spin: new THREE.Vector3(
+      THREE.MathUtils.randFloat(8, 12),
+      THREE.MathUtils.randFloat(-4, 4),
+      THREE.MathUtils.randFloat(15, 21),
+    ),
+    width: TUNING.bossKnife.width,
+    height: TUNING.bossKnife.height,
+    depth: TUNING.bossKnife.depth,
+  }, root, shadow));
+};
+
+export const spawnCoinPopup = ({
+  scene,
+  attachOutline,
+  coinPopups,
+  createSurfaceMaterial,
+  player,
+}: SpawnCoinPopupOptions): CoinPopup => {
+  const root = new THREE.Group();
+  root.position.set(player.pos.x, player.pos.y + player.height + 0.8, player.pos.z - 0.5);
+
+  const coinGeometry = new THREE.CylinderGeometry(0.34, 0.34, 0.12, 24);
+  const coin = new THREE.Mesh(
+    coinGeometry,
+    createSurfaceMaterial({
+      color: 0xffd24a,
+      emissive: 0xa86500,
+      emissiveIntensity: 0.7,
+      roughness: 0.34,
+      metalness: 0.62,
+      transparent: true,
+      opacity: 1,
+    }),
+  );
+  coin.rotation.z = Math.PI / 2;
+  coin.castShadow = true;
+  attachOutline(coin, coinGeometry, 1.08);
+  root.add(coin);
+
+  const label = createPopupLabel("+1 COIN", {
+    fillStyle: "#ffe88b",
+    strokeStyle: "#412300",
+    font: "bold 108px Impact, Haettenschweiler, 'Arial Black', sans-serif",
+  });
+  label.position.set(0, 0.9, 0);
+  label.scale.set(2.2, 1.1, 1);
+  root.add(label);
+
+  scene.add(root);
+
+  return coinPopups.add(createSceneEntity({
+    root,
+    coin,
+    label,
+    life: 0,
+    duration: TUNING.coins.popupDuration,
+    riseSpeed: TUNING.coins.popupRiseSpeed,
+  }, root));
 };
